@@ -1,0 +1,368 @@
+# from __future__ import annotations
+
+# from ollama import chat
+# from pydantic import BaseModel, Field
+# import json
+# from typing import Optional, List , Any , Dict
+
+# Schema = Dict[str, Any]  # quick & dirty if you don't want full typing
+
+# # 1) Define YOUR JSON format as a Pydantic model
+# class ExtractedData(BaseModel):
+#     doc_type: str = Field(description="Type of document, e.g., invoice, contract, resume")
+#     parties: Optional[List[str]] = Field(default=None, description="People/orgs involved")
+#     date: Optional[str] = Field(default=None, description="Primary date if present (ISO preferred)")
+#     total_amount: Optional[float] = Field(default=None, description="Total amount if present")
+#     notes: Optional[str] = None
+
+
+# def fill_json_from_text(extracted_text_500_1000_words: str) -> ExtractedData:
+#     # 2) (Recommended) include the schema in the prompt to “ground” the model, even though format enforces it. :contentReference[oaicite:2]{index=2}
+#     # schema_str = json.dumps(ExtractedData.model_json_schema(), indent=2)
+#     schema_str = {
+#   "source": None,
+#   "general": {
+#     "name": {"value": None},
+#     "internal_genics_name": {"value": None},
+#     "suppliers_trade_name": {"value": None},
+#     "supplier": {"value": None},
+#     "alternative_names": {"value": None},
+#     "chemical_family": {"value": None},
+#     "polymer_type": {"value": None},
+#     "generic_type": {"value": None},
+#     "filler": {"value": None},
+#     "filler_percent": {"value": None, "unit": None},
+#     "other_additives": {"value": None},
+#     "processing": {"value": None},
+#     "delivery_form": {"value": None},
+#     "regional_availability": {"value": None},
+#     "description": {"value": None},
+#     "application_space": {"value": None},
+#     "est_price": {"value": None, "unit": None},
+#     "avrg_carbon_footprint": {"value": None, "unit": None},
+#     "certifications_and_compliance": {"value": None}
+#   },
+
+#   "mechanical": {
+#     "tensile_modulus": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "stress_at_break": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "strain_at_break": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "flexural_modulus": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "flexural_strength": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "flexural_strain_at_flexural_strength": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "charpy_impact_strength_23c": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "charpy_impact_strength_minus_30c": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "charpy_notched_impact_strength_23c": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "charpy_notched_impact_strength_minus_30c": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "izod_impact_strength_23c": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "izod_impact_strength_minus_30c": {"value": None, "unit": None, "test_condition": None, "test_method": None}
+#   },
+
+#   "physical": {
+#     "density": {"value": None, "unit": None, "test_method": None},
+#     "humidity_absorption": {"value": None, "unit": None, "test_method": None},
+#     "water_absorption": {"value": None, "unit": None, "test_condition": None, "test_method": None}
+#   },
+
+#   "rheological": {
+#     "melt_volume_flow_rate_mvr": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "density_melt": {"value": None, "unit": None},
+#     "specific_heat_capacity_melt": {"value": None, "unit": None},
+#     "thermal_conductivity_melt": {"value": None, "unit": None},
+#     "molding_shrinkage_normal": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "molding_shrinkage_parallel": {"value": None, "unit": None, "test_condition": None, "test_method": None}
+#   },
+
+#   "processing": {
+#     "drying_temperature_circulating_air_dryer": {"value": None, "unit": None},
+#     "drying_time_circulating_air_dryer_min": {"value": None, "unit": None},
+#     "drying_time_circulating_air_dryer_max": {"value": None, "unit": None},
+#     "residual_moisture_content_min": {"value": None, "unit": None, "test_method": None},
+#     "residual_moisture_content_max": {"value": None, "unit": None, "test_method": None},
+#     "melt_temperature_min": {"value": None, "unit": None},
+#     "melt_temperature_max": {"value": None, "unit": None},
+#     "mold_temperature_min": {"value": None, "unit": None},
+#     "mold_temperature_max": {"value": None, "unit": None},
+#     "ejection_temperature": {"value": None, "unit": None},
+#     "permitted_residence_time_prt_min": {"value": None, "unit": None},
+#     "permitted_residence_time_prt_max": {"value": None, "unit": None}
+#   },
+
+#   "electrical": {
+#     "relative_permittivity_100hz": {"value": None, "test_condition": None, "test_method": None},
+#     "relative_permittivity_1mhz": {"value": None, "test_condition": None, "test_method": None},
+#     "dissipation_factor_100hz": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "dissipation_factor_1mhz": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "volume_resistivity": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "surface_resistivity": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "electric_strength": {"value": None, "unit": None, "test_method": None, "test_condition": None},
+#     "comparative_tracking_index_cti": {"value": None, "unit": None, "test_method": None},
+#     "comparative_tracking_index_cti_plc": {"value": None, "unit": None, "test_method": None}
+#   },
+
+#   "thermal": {
+#     "melting_temperature_10c_per_min": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "temp_of_deflection_under_load_1_80_mpa": {"value": None, "unit": None, "test_method": None},
+#     "temp_of_deflection_under_load_0_45_mpa": {"value": None, "unit": None, "test_method": None},
+#     "coeff_of_linear_therm_expansion_cte_parallel": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "coeff_of_linear_therm_expansion_cte_normal": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "vicat_softening_temperature": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "inherent_flame_resistance": {"value": None, "unit": None},
+#     "flame_retardant_fr_rating": {"value": None},
+#     "flame_rating_ul_94": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "burning_behavior_yellow_card_available": {"value": None},
+#     "burning_rate_thickness_1_mm": {"value": None, "unit": None, "test_method": None},
+#     "oxygen_index": {"value": None, "unit": None, "test_condition": None, "test_method": None},
+#     "glow_wire_flammability_index_gwfi": {"value": None, "unit": None, "test_condition": None, "test_method": None}
+#   },
+
+#   "chemical": {
+#     "hydrolysis_resistant_hr": {"value": None}
+#   }
+# }
+
+#     prompt = f"""
+# You are a strict information-extraction engine.
+
+# GOAL
+# Convert CHUNK_TEXT (parsed from a json) into ONE JSON object that matches TEMPLATE exactly (same keys, same nesting).
+# Every key present in TEMPLATE MUST appear in the output.
+# If a value is not explicitly present in CHUNK_TEXT, set it to null (do NOT guess).
+
+# OUTPUT REQUIREMENTS
+# - Output MUST be valid JSON only. No markdown, no explanations, no extra text.
+# - Output MUST match TEMPLATE’s structure exactly:
+#   - Use EXACT key names from TEMPLATE.
+#   - Use the SAME nesting.
+#   - Do NOT add any new keys.
+#   - Do NOT remove any keys.
+# - Do NOT repeat sections. Output the JSON object exactly once.
+
+# EXTRACTION RULES (NO GUESSING)
+# - Use ONLY information explicitly present in CHUNK_TEXT. Do NOT infer, assume, or “imply”.
+# - Do NOT use placeholder strings like "NA", "N/A", "-", "not specified", section headings (e.g., "Applications", "Sustainability", "Processing") as values.
+# - If CHUNK_TEXT contains such placeholders instead of a real value, output null.
+# - IMPORTANT: Ignore website/navigation/menu/footer text. Do NOT treat these as material data.
+# - Examples include (but not limited to): "Applications", "Compounds", "Sustainability", "Career", "News", "About us", "Documents", "Processing", "Diagrams", language selectors like "EN", and site/footer/company listings.
+# - If such words appear near a field, do NOT copy them into any value. Keep the related field null unless an actual property value is explicitly stated.
+# - IMPORTANT : make sure the value , unit , test_condition and test_method being filled , make sense according to property name
+# -attempt extraction for EVERY schema property
+# -If not found by scan, do targeted lookup with label + key tokens + synonyms before leaving null.
+# -for only flexural_modulus , flexural_strength and flexural_strain_at_flexural_strength , try to get test_condition in format "23°C, 2 mm/min"
+# -IMPORTANT : for fields like certifications_and_compliance , add only valid certfications and compliances name found but drop any thing like 
+# "passed" , "+" etc that feels like a filler
+# -IMPORTANT : evaluate hydrolysis_resistance and set value as "Yes" or "No" in hydrolysis_resistant_hr 
+# -IMPORTANT : regional_availability must have a valid region . for example : "Asia","europe" etc if present in pdf otherwise keep it null. do not use values like "commercial" , "product status" or any other filler values for regional_availability even if you find it in chunked text
+
+ 
+# VALUE OBJECT RULES
+# For fields shaped like:
+# { "value": ..., "unit": ..., "test_condition": ..., "test_method": ... }
+
+# - value: numeric part if possible (number or numeric string)
+# - unit: only if explicitly present 
+# - test_method: standards if explicitly present
+# - test_condition: conditions if explicitly present
+# - If a subfield is not explicitly stated, set that subfield to null (do not omit it).
+
+# FORMATTING CONSTRAINTS
+# - Do NOT put brackets/braces/parentheses inside any "value" field.
+#   Example: NOT "18 kV/mm (3 mm)".
+#   Instead: value=18, unit="kV/mm", test_condition="3 mm" (only if explicitly present).
+# - Keep text values as plain strings exactly as they appear in CHUNK_TEXT.
+
+
+# Return ONLY valid JSON matching this JSON Schema:
+# {schema_str}
+
+# TEXT:
+# {extracted_text_500_1000_words}
+# """.strip()
+
+#     # 3) Call DeepSeek-R1 locally with schema enforcement
+#     response = chat(
+#         model="deepseek-r1:7b",
+#         messages=[{"role": "user", "content": prompt}],
+#         format=ExtractedData.model_json_schema(),   # <-- schema enforced here :contentReference[oaicite:3]{index=3}
+#         options={"temperature": 0},
+#     )
+
+#     # 4) Validate + parse
+#     return ExtractedData.model_validate_json(response.message.content)
+
+
+# if __name__ == "__main__":
+#     sample_text = """
+#         # OCR Output
+
+# Source: `AKROLEN PP-GFM 25-15 - Supplier.pdf`
+
+
+# ---
+
+# ## Page 1
+
+# AKROLEN®  
+# PP GFM 25/15 black (1415)  
+
+# PP (GF25+M15)  
+
+# AKROLEN® PP GFM 25/15 black (1415) is a 25% glass fibre reinforced, 15% mineral-filled polypropylene with good surface and dimensional stability.  
+
+# Features  
+# surface modified  
+
+# Properties  
+
+# | Modulus    | Strength  | Impact  |
+# |---|---|---|
+# | 6.500 MPa    | Na    | 45 kJ/m² |
+
+# ---
+
+# **Mechanical Properties**  
+
+# | Tensile modulus ISO 527-2 | 1 mm/min | d.a.m. | 6500 MPa |
+# |---|---|---|---|
+# | Tensile stress at break ISO 527-2 | 50 mm/min | d.a.m. | 75 MPa   |
+# | Tensile strain at break ISO 527-2 | 50 mm/min | d.a.m. | 3,5 %    |
+# | Flexural modulus ISO 178    | 2 mm/min  | d.a.m. | 6600 MPa |
+# | Flexural strength ISO 178    | 2 mm/min  | d.a.m. | 105 MPa  |
+# | Flexural strain at break ISO 178  | 2 mm/min  | d.a.m. | 3,5 %    |
+# | Charpy impact strength ISO 179-1/IeU | 23°C | d.a.m. | 45 kJ/m²  |
+# | Charpy notched impact strength ISO 179-1/IeA | 23°C | d.a.m. | 10 kJ/m²  |
+
+# ---
+
+# Disclaimer  
+# All specifications and information given on this website are based on our current knowledge and experience. A legally binding promise of certain characteristics or suitability for a concrete individual case cannot be derived from this information. The information supplied here is not intended to release processors and users from the responsibility of carrying out their own tests and inspections in each concrete individual case. AKRO®, AKROMID®, AKROLEN®, AKROLOY®, AKROTEK®, ICX® and PRECITE® are registered trademarks of the Feddersen Group.
+
+# AKRO-PLASTIC GmbH | Im Stiefelfeld 1 | 56651 Niederzissen | Germany | akro-plastic.com
+
+
+# ---
+
+# ## Page 2
+
+# | Izod notched impact strength | 23°C | d.a.m. | 10 kJ/m² |
+# | ISO 180/1A | | | |
+# | Ball indentation hardness | 358N/30s | d.a.m. | 100 MPa |
+# | ISO 2039-1 | | | |
+
+# ## Thermal Properties
+
+# | Temperature of deflection under load HDT/A | 1,8 MPa | 150 °C |
+# | ISO 75 | | |
+# | Temperature of deflection under load HDT/B | 0,45 MPa | 163 °C |
+# | ISO 75 | | |
+# | Melting temperature | DSC, 10K/min | 167 °C |
+# | ISO 11357-3 | | |
+# | Coefficient of linear thermal expansion | 23°C to 80°C | parallel | 0,2 10⁻⁴/K |
+# | ISO 11359-1/2 | 23°C to 80°C | transverse | 1,25 10⁻⁴/K |
+
+# ## Flammability
+
+# | Flammability | 1,6 mm Wall thickness | HB Class |
+# | UL 94 | | |
+# | Burning rate (<100 mm/min) | > 1 mm Thickness | + |
+# | FMVSS 302 | | |
+
+# ## General Properties
+
+# | Density | 23°C | 1,21 g/cm³ |
+# | ISO 1183 | | |
+# | Molding shrinkage | flow | 0,1 - 0,3 % |
+# | ISO 294-4 | transverse | 0,4 - 0,6 % |
+
+# ## Electrical Properties
+
+# | Volume resistivity | d.a.m. | > 2 * 10¹¹ Ω x cm |
+# | IEC 62631-3-1 | | |
+
+# Disclaimer
+# All specifications and information given on this website are based on our current knowledge and experience. A legally binding promise of certain characteristics or suitability for a concrete individual case cannot be derived from this information. The information supplied here is not intended to release processors and users from the responsibility of carrying out their own tests and inspections in each concrete individual case. AKRO®, AKROMID®, AKROLEN®, AKROLOY®, AKROTEK®, ICX® and PRECITE® are registered trademarks of the Feddersen Group.
+
+# AKRO-PLASTIC GmbH | Im Stiefelfeld 1 | 56651 Niederzissen | Germany | akro-plastic.com
+
+
+# ---
+
+# ## Page 3
+
+# | Comparative tracking index | Test liquid A | 600 V |
+# |---|---|---|
+# | IEC 60112    |    |    |
+# | Dielectric strength    | 3 mm    | 18 kV/mm |
+# | IEC 60243    |    |    |
+
+# # Rheological Properties
+
+# | MVR    | 230°C/2,16kg | 13,5 cm³/10 min |
+# |---|---|---|
+# | ISO 1133    |    |    |
+
+# Disclaimer
+# All specifications and information given on this website are based on our current knowledge and experience. A legally binding promise of certain characteristics or suitability for a concrete individual case cannot be derived from this information. The information supplied here is not intended to release processors and users from the responsibility of carrying out their own tests and inspections in each concrete individual case. AKRO®, AKROMID®, AKROLEN®, AKROLOY®, AKROTEK®, ICX® and PRECITE® are registered trademarks of the Feddersen Group.
+
+# AKRO-PLASTIC GmbH | Im Stiefelfeld 1 | 56651 Niederzissen | Germany | akro-plastic.com
+
+
+# ---
+
+# ## Page 4
+
+# # Processing
+
+# The values mentioned are recommendations. We only recommend desiccant / dry air dryers or vacuum dryers. Too long a drying time and the resulting residual moisture content below the lower limit can lead to filling problems and surface defects. The specified drying time refers to closed and undamaged bagged material. When processing from previously opened bags or from octabins with polyolefin inliners, a longer drying time may be necessary. It is recommended to check the residual moisture content after the drying process.
+
+# ---
+
+# 1. **Drying time**  
+#    \[   0 - 3 \, \text{h}\]
+
+# 2. **Drying temperature (t <= -30°C)**  
+#    \[   80 \, \degree \text{C}\]
+
+# 3. **Processing moisture**  
+#    \[   0,1 \%\]
+
+# 4. **Feed section**  
+#    \[   40 - 80 \, \degree \text{C}\]
+
+# 5. **Temperature Zone 1 - Zone 4**  
+#    \[   200 - 255 \, \degree \text{C}\]
+
+# 6. **Nozzle temperature**  
+#    \[   200 - 255 \, \degree \text{C}\]
+
+# 7. **Melt temperature**  
+#    \[   215 - 265 \, \degree \text{C}\]
+
+# 8. **Mold temperature**  
+#    \[   30 - 80 \, \degree \text{C}\]
+
+# 9. **Holding pressure, spec.**  
+#    \[   300 - 800 \, \text{bar}\]
+
+# 10. **Back pressure, spec.**  
+#     \[    50 - 100 \, \text{bar}\]
+
+# 11. **Injection speed**  
+#     \[    \text{medium to high}\]
+
+# 12. **Screw speed**  
+#     \[    8 - 15 \, \text{m/min}\]
+
+# ---
+
+# Disclaimer  
+# All specifications and information given on this website are based on our current knowledge and experience. A legally binding promise of certain characteristics or suitability for a concrete individual case cannot be derived from this information. The information supplied here is not intended to release processors and users from the responsibility of carrying out their own tests and inspections in each concrete individual case. AKRO®, AKROMID®, AKROLEN®, AKROLOY®, AKROTEK®, ICX® and PRECITE® are registered trademarks of the Feddersen Group.
+
+# AKRO-PLASTIC GmbH | Im Stiefelfeld 1 | 56651 Niederzissen | Germany | akro-plastic.com
+
+# 4 / 4
+
+# """
+#     result = fill_json_from_text(sample_text)
+#     print(result.model_dump())
+

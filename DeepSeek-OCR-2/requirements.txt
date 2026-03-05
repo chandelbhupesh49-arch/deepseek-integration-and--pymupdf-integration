@@ -1,0 +1,35 @@
+# Core Deep Learning Framework
+torch==2.6.0
+torchvision==0.21.0
+torchaudio==2.6.0
+
+# Transformers and Tokenization
+transformers==4.46.3
+tokenizers==0.20.3
+
+# Image Processing
+Pillow==10.4.0
+PyMuPDF==1.24.14
+img2pdf==0.5.4
+
+# Scientific Computing
+numpy==1.26.4
+
+# Utilities
+einops==0.8.0
+easydict==1.13
+addict==2.4.0
+tqdm==4.66.5
+
+# API Server
+fastapi==0.115.0
+uvicorn[standard]==0.32.0
+httpx==0.27.2
+python-dotenv==1.0.1
+pydantic==2.9.2
+
+# Flash Attention (install separately with --no-build-isolation)
+# flash-attn==2.7.3
+
+# Optional: vLLM (install from wheel file if needed)
+# vllm==0.8.5+cu118 (install from .whl file)

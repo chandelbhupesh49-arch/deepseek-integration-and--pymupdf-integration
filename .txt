@@ -1,0 +1,857 @@
+# ul_service.py  (DROP-IN REPLACEMENT)
+#
+# Contract:
+# - FastAPI passes filename_hint (original PDF filename) into iter_ul_pages(..., filename_hint=...)
+# - This extractor targets EXACTLY ONE material/value column determined from that filename_hint.
+# - It outputs evidence lines that include ONLY:
+#     - the chosen material column value
+#     - Unit column (if present)
+#     - Test Method column (if present)
+#     - Condition/test-condition (the left-side condition cell, if present)
+# - It skips every other material column (Generic / other grades / other yellow cards), and skips noise/footer text.
+#
+# PATCH GOALS (minimal change, maximum coverage):
+# 1) Fix "header-only property row + continuation row with unit/method" pattern:
+#    - If label is empty but unit/method exists and looks real -> emit PROPERTY using current_header.
+# 2) Do NOT skip General table:
+#    - Still emit safe Name/Description/Availability from page text
+#    - Also parse General section table rows (FIELD evidence), using the same locked target bounds (so only chosen column is read).
+
+import os
+import re
+import unicodedata
+from typing import Iterator, Dict, Any, List, Tuple, Optional
+from pathlib import Path
+
+try:
+    import fitz  # PyMuPDF
+except ImportError:
+    fitz = None
+
+if fitz is None:
+    raise ImportError("PyMuPDF not found. Please install it with 'pip install pymupdf'.")
+
+
+# ---------------- constants / regex ----------------
+DASHES = {"", "--", "-", "—", "––", "–"}
+
+SECTION_NAMES = {
+    "General", "Physical", "Mechanical", "Thermal", "Electrical",
+    "Processing", "Chemical", "Rheological", "Environmental", "Optical", "Other",
+    "Hardness", "Impact", "Injection", "Extrusion", "Aging", "Notes",
+    "Flammability", "Fill Analysis", "Additional Information", "Films", "Elastomers",
+}
+
+STD_RE = re.compile(r"\b(ISO|ASTM|DIN|IEC|EN|UL|SAE|JIS|VDA)\b", re.I)
+UNIT_HINT_RE = re.compile(
+    r"(%|°C|g/cm|g/cm3|MPa|GPa|kV|ohm|Ω|cm³|cm3|mm|kg|Pa|bar|s|min|hr|kJ/m2|mm/min|kV/mm|ohms·m|ohms·cm)\b|[/·²³]",
+    re.I
+)
+
+GENERAL_STOP_LABELS = {
+    "Additive", "Uses", "Features", "Forms", "Agency Ratings", "Processing Method",
+    "Manufacturer / Supplier", "Generic Symbol", "Material Status",
+    "Literature 1", "Search for UL Yellow Card",
+    "Physical", "Mechanical", "Thermal", "Electrical", "Processing", "Chemical", "Rheological",
+}
+
+# Aggressive footer/disclaimer filter (UL pages repeat these all over)
+NOISE_SUBSTRINGS = [
+    "the information presented here was acquired by ul",
+    "the information presented here",
+    "of the product or material",
+    "assumes no responsibility",
+    "cannot and will not take responsibility",
+    "validated with the manufacturer",
+    "strongly encourages",
+    "upon final product",
+    "final product or material selection",
+    "this website provides links",
+    "links to other websites",
+    "owned by third",
+    "third party",
+    "producer of the product",
+    "www.ulprospector.com",
+    "ul prospector |",
+    "all rights reserved",
+    "form no.",
+    "document created:",
+    "comparative purposes only",
+    "this information is provided for comparative",
+    "typical values",
+]
+
+_STOP_TOKENS = {
+    "ul", "yellow", "card", "prospector", "pdf", "datasheet", "data", "sheet", "material",
+    "copy", "final"
+}
+
+
+# ---------------- text helpers ----------------
+def _norm(s: str) -> str:
+    if s is None:
+        return ""
+    s = str(s).replace("\u00A0", " ")
+    s = unicodedata.normalize("NFKC", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+def _norm_header(s: str) -> str:
+    s = _norm(s)
+    return s.replace("®", "").replace("™", "")
+
+def _strip_bullet(s: str) -> str:
+    s = _norm(s)
+    return re.sub(r"^\s*[•\-\u2022·]\s*", "", s).strip()
+
+def _is_noise(text: str) -> bool:
+    t = _norm(text).lower()
+    return any(x in t for x in NOISE_SUBSTRINGS)
+
+def _looks_like_real_test_or_unit(unit_s: str, method_s: str) -> bool:
+    unit_s = _norm(unit_s)
+    method_s = _norm(method_s)
+    if method_s and STD_RE.search(method_s):
+        return True
+    if unit_s and UNIT_HINT_RE.search(unit_s):
+        return True
+    return False
+
+def _is_value_like_token(txt: str) -> bool:
+    # Used ONLY for column inference from body rows.
+    if not txt:
+        return False
+    if txt in DASHES:
+        return True
+    if any(ch.isdigit() for ch in txt):
+        return True
+    if re.search(r"\b(V-\d|5VA|HB|PLC)\b", txt, flags=re.I):
+        return True
+    return False
+
+def _filename_tokens(filename_hint: Optional[str]) -> List[str]:
+    """
+    Example: "CELANEX 3216 - Ul.pdf" -> ["celanex", "3216"]
+    Example: "Borlink LE7710 - Ul.pdf" -> ["borlink", "le7710"]
+    """
+    if not filename_hint:
+        return []
+    name = os.path.basename(filename_hint)
+    name = re.sub(r"\.pdf$", "", name, flags=re.I)
+    name = unicodedata.normalize("NFKC", name)
+    name = name.replace("®", "").replace("™", "")
+    raw = re.split(r"[\s\-\_\(\)\[\]\{\}\/\\,]+", name.lower())
+    toks: List[str] = []
+    for t in raw:
+        t = t.strip()
+        if not t or t in _STOP_TOKENS:
+            continue
+        if len(t) >= 2:
+            toks.append(t)
+    return toks
+
+def _is_brand_only_value(val: str, filename_hint: Optional[str]) -> bool:
+    """
+    Filter out junk like "Celanex®" / "BorlinkTM" that appears as a table artifact
+    (not a property value).
+    """
+    v = _norm_header(val).lower()
+    if not v or any(ch.isdigit() for ch in v):
+        return False
+    v = v.replace("™", "").replace("®", "")
+    v = v.replace("tm", "")  # borlinktm -> borlink
+    v = v.strip()
+    if not v:
+        return False
+    toks = [t for t in _filename_tokens(filename_hint) if not t.isdigit()]
+    if not toks:
+        return False
+    if any(v == t for t in toks) and len(v) <= 12:
+        return True
+    if len(v) <= 14 and " " not in v and any(t in v for t in toks):
+        return True
+    return False
+
+
+# ---------------- geometry helpers ----------------
+def _group_lines(words: List[Tuple], y_tol: float = 2.0):
+    # words: (x0,y0,x1,y1,text, block,line,word)
+    ws = sorted(words, key=lambda w: (w[1], w[0]))
+    lines = []
+    cur, cur_y = [], None
+    for w in ws:
+        y = w[1]
+        if cur_y is None or abs(y - cur_y) <= y_tol:
+            cur.append(w)
+            cur_y = y if cur_y is None else (cur_y + y) / 2
+        else:
+            lines.append((cur_y, cur))
+            cur, cur_y = [w], y
+    if cur:
+        lines.append((cur_y, cur))
+    return lines
+
+def _find_unit_test_header(lines: List[Tuple[float, List[Tuple]]]) -> Optional[Tuple[float, List[Tuple]]]:
+    """
+    Locate a table header line that contains 'Unit' and 'Test'/'Method'.
+    This is the only reliable anchor for UL property tables.
+    """
+    best = None
+    best_score = 0
+    for y, ws in lines:
+        toks = [_norm(w[4]).lower() for w in ws]
+        score = 0
+        if "unit" in toks:
+            score += 3
+        if "test" in toks:
+            score += 2
+        if "method" in toks:
+            score += 2
+        if score > best_score:
+            best_score = score
+            best = (y, ws)
+    return best if best_score >= 3 else None
+
+def _cluster(xs: List[float], gap: float) -> List[List[float]]:
+    if not xs:
+        return []
+    xs = sorted(xs)
+    clusters = [[xs[0]]]
+    for x in xs[1:]:
+        if x - clusters[-1][-1] > gap:
+            clusters.append([x])
+        else:
+            clusters[-1].append(x)
+    return clusters
+
+def _infer_general_bounds_from_bullets(words: List[Tuple], label_end: float, page_width: float) -> Optional[Dict[str, float]]:
+    """
+    UL General tables often have multiple material columns but no Unit/Test header near them.
+    Use bullet (•) x-positions to isolate the LEFT-most bullet/value column (usually the selected grade column),
+    preventing value mixing across columns.
+    """
+    bullet_xs: List[float] = []
+    for w in words:
+        if _norm(w[4]) != "•":
+            continue
+        x0 = float(w[0])
+        y0 = float(w[1])
+        # General content usually appears in the top half
+        if y0 > 520:
+            continue
+        if x0 <= label_end + 10:
+            continue
+        bullet_xs.append(x0)
+
+    if not bullet_xs:
+        return None
+
+    clusters = _cluster(bullet_xs, gap=60.0)
+    centers = sorted([sum(c) / len(c) for c in clusters])
+    if not centers:
+        return None
+
+    # One bullet column -> treat as single material column
+    if len(centers) == 1:
+        left = max(label_end + 1, centers[0] - 25.0)
+        return {"x0": left, "x1": page_width - 2}
+
+    # Use left-most bullet col, stop before next bullet col (generic/other)
+    left = max(label_end + 1, centers[0] - 25.0)
+    right = ((centers[0] + centers[1]) / 2.0) - 6.0
+    if right <= left + 10:
+        return None
+    return {"x0": left, "x1": right}
+
+
+def _infer_label_end_guess(words: List[Tuple], header_y: Optional[float], unit_x0: Optional[float]) -> float:
+    """
+    Estimate where the label/condition column ends.
+    We use header vicinity and avoid Unit/Test/Method tokens.
+    """
+    if header_y is None:
+        return 200.0
+    xs = []
+    for w in words:
+        x0, y0, txt = float(w[0]), float(w[1]), _norm(w[4])
+        if not txt:
+            continue
+        low = txt.lower()
+        if low in {"unit", "test", "method"}:
+            continue
+        if not (header_y - 45 <= y0 <= header_y + 18):
+            continue
+        if x0 <= 80:
+            continue
+        if unit_x0 is not None and x0 >= unit_x0 - 2:
+            continue
+        xs.append(x0)
+    if xs:
+        return max(160.0, min(xs) - 10.0)
+    return 200.0
+
+def _infer_value_cols_from_data(page, header_y: float, label_end: float, unit_x0: Optional[float]) -> List[Dict[str, float]]:
+    """
+    Critical: infer material/value columns using value-like tokens from BODY rows,
+    NOT header words (prevents merged columns).
+    """
+    words = page.get_text("words")
+    right_limit = float(unit_x0) if unit_x0 is not None else float(page.rect.width) - 2
+    xs: List[float] = []
+    for w in words:
+        x0, y0, x1, txt = float(w[0]), float(w[1]), float(w[2]), _norm(w[4])
+        if not _is_value_like_token(txt):
+            continue
+        if not (header_y + 8 <= y0 <= header_y + 750):
+            continue
+        xc = (x0 + x1) / 2
+        if xc <= label_end + 8:
+            continue
+        if xc >= right_limit - 5:
+            continue
+        xs.append(xc)
+
+    clusters = _cluster(xs, gap=35.0)
+    centers = [sum(c) / len(c) for c in clusters]
+    centers.sort()
+
+    if not centers:
+        return [{"x0": label_end + 1, "x1": right_limit - 1}]
+
+    mids = [(centers[i] + centers[i + 1]) / 2 for i in range(len(centers) - 1)]
+    cols: List[Dict[str, float]] = []
+    left = label_end + 1
+    for i in range(len(centers)):
+        right = mids[i] if i < len(mids) else right_limit - 1
+        cols.append({"x0": left, "x1": right})
+        left = right
+    return cols
+
+def _compute_header_texts(page, value_cols: List[Dict[str, float]], header_y: float) -> List[str]:
+    """
+    Read the header labels for each material/value column around the header_y band.
+    """
+    words = page.get_text("words")
+    y_top = header_y - 110
+    y_bot = header_y + 14
+
+    out: List[str] = []
+    for c in value_cols:
+        toks = []
+        for w in words:
+            x0, y0, x1, txt = float(w[0]), float(w[1]), float(w[2]), _norm_header(w[4])
+            if not txt or txt == "•" or txt in DASHES:
+                continue
+            low = txt.lower()
+            if low in {"unit", "test", "method"}:
+                continue
+            if not (y_top <= y0 <= y_bot):
+                continue
+            xc = (x0 + x1) / 2
+            if c["x0"] <= xc <= c["x1"]:
+                toks.append((y0, x0, txt))
+        toks.sort()
+        out.append(_norm(" ".join(t[2] for t in toks)))
+    return out
+
+
+# ---------------- target column selection ----------------
+def _choose_target_header_from_doc(doc, filename_hint: Optional[str]) -> str:
+    """
+    Decide target material column header ONCE from pages that have Unit/Test headers.
+    Uses filename-token matching + simple tie-breaks.
+    Returns normalized header string (lower, ™® removed).
+    """
+    toks = _filename_tokens(filename_hint)
+    seen: Dict[str, int] = {}
+
+    for pi in range(len(doc)):
+        page = doc[pi]
+        words = page.get_text("words")
+        if not words:
+            continue
+        lines = _group_lines(words, y_tol=2.0)
+        header = _find_unit_test_header(lines)
+        if not header:
+            continue
+
+        header_y, header_ws = header
+        unit_word = next((w for w in header_ws if _norm(w[4]).lower() == "unit"), None)
+        unit_x0 = float(unit_word[0]) if unit_word else None
+
+        label_end = _infer_label_end_guess(words, header_y, unit_x0)
+        value_cols = _infer_value_cols_from_data(page, header_y, label_end, unit_x0)
+        header_texts = _compute_header_texts(page, value_cols, header_y)
+        if not header_texts:
+            continue
+
+        counts = []
+        for h in header_texts:
+            hl = _norm_header(h).lower()
+            c = sum(1 for t in toks if t in hl) if toks else 0
+            counts.append(c)
+
+        best = max(counts) if counts else 0
+        cand = [i for i, c in enumerate(counts) if c == best] if counts else [0]
+
+        # tie-break: prefer not "generic"
+        cand2 = [i for i in cand if "generic" not in (_norm_header(header_texts[i]).lower())]
+        if cand2:
+            cand = cand2
+
+        # tie-break: prefer alphabetic tokens (brand) if present
+        alpha = [t for t in toks if not t.isdigit()]
+        if alpha and len(cand) > 1:
+            best2 = -1
+            besti = cand[0]
+            for i in cand:
+                hl = _norm_header(header_texts[i]).lower()
+                c2 = sum(1 for t in alpha if t in hl)
+                if c2 > best2:
+                    best2 = c2
+                    besti = i
+            if best2 > 0:
+                cand = [besti]
+
+        chosen_header = _norm_header(header_texts[cand[0]]).lower()
+        if chosen_header:
+            seen[chosen_header] = seen.get(chosen_header, 0) + 1
+
+    if not seen:
+        return ""
+    return max(seen.items(), key=lambda kv: kv[1])[0]
+
+def _infer_locked_target_bounds(doc, target_header_norm: str, filename_hint: Optional[str]) -> Optional[Dict[str, float]]:
+    """
+    Find a representative page with Unit/Test and return the X bounds for the chosen column.
+    """
+    toks = _filename_tokens(filename_hint)
+
+    for pi in range(len(doc)):
+        page = doc[pi]
+        words = page.get_text("words")
+        if not words:
+            continue
+        lines = _group_lines(words, y_tol=2.0)
+        header = _find_unit_test_header(lines)
+        if not header:
+            continue
+
+        header_y, header_ws = header
+        unit_word = next((w for w in header_ws if _norm(w[4]).lower() == "unit"), None)
+        unit_x0 = float(unit_word[0]) if unit_word else None
+
+        label_end = _infer_label_end_guess(words, header_y, unit_x0)
+        value_cols = _infer_value_cols_from_data(page, header_y, label_end, unit_x0)
+        header_texts = _compute_header_texts(page, value_cols, header_y)
+        if not header_texts:
+            continue
+
+        if target_header_norm:
+            for i, h in enumerate(header_texts):
+                if target_header_norm in _norm_header(h).lower():
+                    return value_cols[i]
+
+        if toks:
+            counts = []
+            for h in header_texts:
+                hl = _norm_header(h).lower()
+                counts.append(sum(1 for t in toks if t in hl))
+            best = max(counts)
+            cand = [i for i, c in enumerate(counts) if c == best]
+            cand2 = [i for i in cand if "generic" not in (_norm_header(header_texts[i]).lower())]
+            if cand2:
+                cand = cand2
+            return value_cols[cand[0]]
+
+    return None
+
+
+# ---------------- splitting: ONLY target material column + unit/method + condition ----------------
+def _split_cols(
+    *,
+    label_end: float,
+    target_bounds: Dict[str, float],
+    unit_x0: Optional[float],
+    test_x0: Optional[float],
+    ws: List[Tuple],
+) -> Tuple[str, str, str, str]:
+    """
+    Return (label_or_condition, target_value, unit_text, test_method_text).
+    Every other material column is ignored.
+    """
+    label_parts: List[str] = []
+    value_parts: List[str] = []
+    unit_parts: List[str] = []
+    method_parts: List[str] = []
+
+    tx0 = float(target_bounds["x0"])
+    tx1 = float(target_bounds["x1"])
+
+    for w in sorted(ws, key=lambda w: w[0]):
+        txt = _norm(w[4])
+        if not txt:
+            continue
+        x0, x1 = float(w[0]), float(w[2])
+        xc = (x0 + x1) / 2
+
+        if xc < label_end:
+            label_parts.append(txt)
+            continue
+
+        # unit/method
+        if unit_x0 is not None and xc >= float(unit_x0):
+            if test_x0 is not None and xc >= float(test_x0):
+                method_parts.append(txt)
+            else:
+                unit_parts.append(txt)
+            continue
+
+        # target material column
+        if tx0 <= xc <= tx1:
+            value_parts.append(txt)
+
+    return (
+        _norm(" ".join(label_parts)),
+        _norm(" ".join(value_parts)),
+        _norm(" ".join(unit_parts)),
+        _norm(" ".join(method_parts)),
+    )
+
+
+# ---------------- page-text helpers (safe, not table-dependent) ----------------
+def _infer_product_name_and_description(page_text: str) -> Dict[str, str]:
+    out = {"name": "", "description": ""}
+    if not page_text:
+        return out
+    lines = [ln.strip() for ln in page_text.splitlines() if ln.strip()]
+
+    grade = ""
+    for ln in lines:
+        if re.fullmatch(r"[A-Za-z]{0,8}\d{3,8}[A-Za-z0-9\-\(\)\/]*", ln) or re.fullmatch(r"\d{3,8}[A-Za-z0-9\-\(\)\/]*", ln):
+            grade = ln
+            break
+    out["name"] = grade
+
+    if grade:
+        try:
+            idx = lines.index(grade)
+            for nxt in lines[idx + 1: idx + 10]:
+                if nxt in SECTION_NAMES or _is_noise(nxt):
+                    break
+                if len(nxt) >= 12:
+                    out["description"] = _norm(nxt)
+                    break
+        except ValueError:
+            pass
+
+    return out
+
+def _extract_availability_from_page_text(page_text: str) -> str:
+    if not page_text:
+        return ""
+    lines = [_norm(ln) for ln in page_text.splitlines() if _norm(ln)]
+    idx = None
+    for i, ln in enumerate(lines):
+        if ln.lower() == "availability":
+            idx = i
+            break
+    if idx is None:
+        return ""
+
+    items: List[str] = []
+    seen = set()
+    for ln in lines[idx + 1:]:
+        if ln in GENERAL_STOP_LABELS:
+            break
+        cleaned = _strip_bullet(ln)
+        if not cleaned or cleaned.lower() == "availability":
+            continue
+        if cleaned in seen:
+            break
+        seen.add(cleaned)
+        items.append(cleaned)
+
+    return "; ".join(items)
+
+
+# ---------------- main extraction ----------------
+def extract_ul_product_only_text(pdf_path: str, filename_hint: Optional[str] = None) -> str:
+    """
+    Returns UL-cleaned evidence text for ONE material column only.
+    """
+    doc = fitz.open(pdf_path)
+    out_lines: List[str] = []
+
+    try:
+        # Meta from page text (safe)
+        page0_text = doc[0].get_text("text") if len(doc) > 0 else ""
+        meta = _infer_product_name_and_description(page0_text)
+        if meta.get("name"):
+            out_lines.append(f"SECTION=General | FIELD=Name | VALUE={meta['name']}")
+        if meta.get("description"):
+            out_lines.append(f"SECTION=General | FIELD=Description | VALUE={meta['description']}")
+        avail = _extract_availability_from_page_text(page0_text)
+        if avail:
+            out_lines.append(f"SECTION=General | FIELD=Availability | VALUE={avail}")
+
+        # Decide the target column header (doc-level) and lock target bounds
+        target_header_norm = _choose_target_header_from_doc(doc, filename_hint)
+        locked_bounds = _infer_locked_target_bounds(doc, target_header_norm, filename_hint)
+        if locked_bounds is None:
+            locked_bounds = {"x0": 220.0, "x1": float(doc[0].rect.width) - 2}
+
+        for pi in range(len(doc)):
+            page = doc[pi]
+            page_text_l = (page.get_text("text") or "").lower()
+            if "where to buy" in page_text_l:
+                continue
+
+            words = page.get_text("words")
+            if not words:
+                continue
+
+            lines = _group_lines(words, y_tol=2.0)
+            header = _find_unit_test_header(lines)
+
+            header_y: Optional[float] = None
+            unit_x0: Optional[float] = None
+            test_x0: Optional[float] = None
+            label_end: float = 200.0
+            target_bounds = locked_bounds
+
+            # If we have a Unit/Test header, refine bounds on this page
+            if header:
+                header_y, header_ws = header
+                unit_word = next((w for w in header_ws if _norm(w[4]).lower() == "unit"), None)
+                test_word = next((w for w in header_ws if _norm(w[4]).lower() == "test"), None)
+                method_word = next((w for w in header_ws if _norm(w[4]).lower() == "method"), None)
+
+                unit_x0 = float(unit_word[0]) if unit_word else None
+                if test_word:
+                    test_x0 = float(test_word[0])
+                elif method_word:
+                    test_x0 = float(method_word[0])
+
+                label_end = _infer_label_end_guess(words, header_y, unit_x0)
+
+                value_cols = _infer_value_cols_from_data(page, header_y, label_end, unit_x0)
+                header_texts = _compute_header_texts(page, value_cols, header_y)
+
+                if target_header_norm and header_texts:
+                    for i, h in enumerate(header_texts):
+                        if target_header_norm in _norm_header(h).lower():
+                            target_bounds = value_cols[i]
+                            break
+
+            current_section: Optional[str] = None
+            current_header: Optional[str] = None
+
+            # In General section we may have bullet lists; accumulate continuations.
+            general_accum: List[str] = []
+
+            def flush_general_accum():
+                nonlocal general_accum, current_header, current_section
+                if current_section == "General" and current_header and general_accum:
+                    v = "; ".join([x for x in general_accum if x])
+                    if v:
+                        out_lines.append(f"SECTION=General | FIELD={current_header} | VALUE={v}")
+                general_accum = []
+
+            for _, ws in lines:
+                # label_s, val_s, unit_s, method_s = _split_cols(
+                #     label_end=label_end,
+                #     target_bounds=target_bounds,
+                #     unit_x0=unit_x0,
+                #     test_x0=test_x0,
+                #     ws=ws,
+                # )
+                label_end_for_split = label_end
+                bounds_for_split = target_bounds
+                unit_x0_for_split = unit_x0
+                test_x0_for_split = test_x0
+
+                if current_section == "General":
+                    label_end_for_split = 200.0
+                    unit_x0_for_split = None
+                    test_x0_for_split = None
+
+                    # If our bounds are too wide (can happen with fallback), narrow using bullet geometry
+                    bw = float(target_bounds["x1"]) - float(target_bounds["x0"])
+                    if bw > 420:
+                        gb = _infer_general_bounds_from_bullets(words, label_end_for_split, float(page.rect.width))
+                        if gb:
+                            bounds_for_split = gb
+
+                label_s, val_s, unit_s, method_s = _split_cols(
+                    label_end=label_end_for_split,
+                    target_bounds=bounds_for_split,
+                    unit_x0=unit_x0_for_split,
+                    test_x0=test_x0_for_split,
+                    ws=ws,
+                )
+
+                label_s = _norm(label_s)
+                val_s = _norm(val_s)
+                unit_s = _norm(unit_s)
+                method_s = _norm(method_s)
+
+                if not (label_s or val_s or unit_s or method_s):
+                    continue
+
+                if _is_noise(f"{label_s} {val_s} {unit_s} {method_s}"):
+                    continue
+
+                # skip brand-only "values" that are really just column headers repeated in body
+                if val_s and _is_brand_only_value(val_s, filename_hint):
+                    continue
+
+                if label_s == "Product Comparison":
+                    continue
+                if label_s == "Search for UL Yellow Card":
+                    continue
+                if current_header == "Search for UL Yellow Card":
+                    current_header = None
+
+                # section boundary
+                if label_s in SECTION_NAMES:
+                    flush_general_accum()
+                    current_section = label_s
+                    current_header = None
+                    continue
+
+                if current_section is None:
+                    continue
+                if current_section == "Notes":
+                    continue
+
+                # table header row (when present)
+                row_l = f"{label_s} {val_s} {unit_s} {method_s}".lower()
+                if "unit" in row_l and ("test" in row_l or "method" in row_l):
+                    flush_general_accum()
+                    current_header = None
+                    continue
+
+                # header-only row (property name)
+                # if label_s and not val_s and not unit_s and not method_s:
+                if label_s and ((not val_s) or (val_s in DASHES)) and not unit_s and not method_s:
+                    flush_general_accum()
+                    current_header = label_s
+                    continue
+
+                # Availability already emitted safely from page text; skip table-derived availability
+                if current_section == "General" and (label_s.lower() == "availability" or current_header == "Availability"):
+                    continue
+
+                # ---------------- PATCH 1:
+                # Continuation row: label empty but content exists.
+                # If unit/method exists and looks real -> PROPERTY under current_header (common UL pattern)
+                # Else -> treat as FIELD continuation.
+                if (not label_s) and (val_s or unit_s or method_s):
+                    # prefer PROPERTY if this continuation row carries a real unit/method
+                    if current_header and _looks_like_real_test_or_unit(unit_s, method_s) and val_s and val_s not in DASHES:
+                        out_lines.append(
+                            f"SECTION={current_section} | PROPERTY={current_header} | CONDITION= | "
+                            f"VALUE={val_s} | UNIT={unit_s} | TEST_METHOD={method_s}"
+                        )
+                        continue
+
+                    # otherwise Field continuation
+                    v = _strip_bullet(" ".join([val_s, unit_s, method_s]).strip())
+                    if not v or v in DASHES:
+                        continue
+
+                    if current_section == "General" and current_header:
+                        general_accum.append(v)
+                        continue
+
+                    if current_header:
+                        out_lines.append(f"SECTION={current_section} | FIELD={current_header} | VALUE={v}")
+                    continue
+
+                # ---------------- PATCH 2:
+                # General section: emit FIELD lines directly (no unit/method)
+                if current_section == "General":
+                    if not label_s:
+                        continue
+                    if not val_s:
+                        continue
+                    v = _strip_bullet(val_s)
+                    if not v or v in DASHES:
+                        continue
+                    # store under label header (General uses the label as the field)
+                    out_lines.append(f"SECTION=General | FIELD={label_s} | VALUE={v}")
+                    continue
+
+                # ---------------- Existing behavior for non-General sections:
+                # normal row: emit ONLY if chosen-column value exists
+                if val_s and val_s not in DASHES:
+                    if unit_s or method_s:
+                        if _looks_like_real_test_or_unit(unit_s, method_s):
+                            prop = current_header or label_s
+                            cond = label_s if (current_header and label_s != current_header and label_s not in DASHES) else ""
+                            out_lines.append(
+                                f"SECTION={current_section} | PROPERTY={prop} | CONDITION={cond} | "
+                                f"VALUE={val_s} | UNIT={unit_s} | TEST_METHOD={method_s}"
+                            )
+                        else:
+                            field = label_s or current_header
+                            v = _strip_bullet(" ".join([val_s, unit_s, method_s]).strip())
+                            if field and v and v not in DASHES:
+                                # drop rows that are just a bare standard (often repeats of test method)
+                                if STD_RE.search(v) and not any(ch.isdigit() for ch in v.replace("ISO", "").replace("ASTM", "").replace("IEC", "").replace("DIN", "").replace("EN", "").replace("UL", "")):
+                                    pass
+                                else:
+                                    out_lines.append(f"SECTION={current_section} | FIELD={field} | VALUE={v}")
+                    else:
+                        field = label_s or current_header
+                        v = _strip_bullet(val_s)
+                        if field and v and v not in DASHES:
+                            if STD_RE.search(v) and not any(ch.isdigit() for ch in v.replace("ISO", "").replace("ASTM", "").replace("IEC", "").replace("DIN", "").replace("EN", "").replace("UL", "")):
+                                pass
+                            else:
+                                out_lines.append(f"SECTION={current_section} | FIELD={field} | VALUE={v}")
+
+            flush_general_accum()
+
+    finally:
+        doc.close()
+
+    # dedupe/clean (keep order)
+    cleaned: List[str] = []
+    seen = set()
+    for ln in out_lines:
+        ln = _norm(ln)
+        if not ln or ln in seen:
+            continue
+        seen.add(ln)
+        cleaned.append(ln)
+
+    return "\n".join(cleaned).strip()
+
+
+def iter_ul_pages(pdf_path: str, filename_hint: Optional[str] = None) -> Iterator[Dict[str, Any]]:
+    """
+    Stream-compatible iterator. Emits full extracted text only on page 1 (as your Node pipeline expects).
+    """
+    p = Path(pdf_path)
+    if not p.exists():
+        raise FileNotFoundError(f"PDF not found: {pdf_path}")
+
+    doc = fitz.open(pdf_path)
+    try:
+        yield {"event": "meta", "pages": len(doc), "mode": "ul_product_only"}
+
+        # compute once
+        text_once = extract_ul_product_only_text(pdf_path, filename_hint=filename_hint)
+
+        for i in range(len(doc)):
+            page_no = i + 1
+            yield {"event": "page_start", "page": page_no}
+            if page_no == 1:
+                yield {"event": "page", "page": page_no, "text": text_once}
+            else:
+                yield {"event": "page", "page": page_no, "text": ""}
+
+    finally:
+        doc.close()

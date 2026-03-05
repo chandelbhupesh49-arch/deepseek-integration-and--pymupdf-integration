@@ -1,0 +1,102 @@
+
+export const outputSchema = {
+  source: null,
+  general: {
+    name: { value: null },
+    internal_genics_name: { value: null },
+    suppliers_trade_name: { value: null },
+    supplier: { value: null },
+    alternative_names: { value: null },
+    chemical_family: { value: null },
+    polymer_type: { value: null },
+    generic_type: { value: null },
+    filler: { value: null },
+    filler_percent: { value: null, unit: null },
+    other_additives: { value: null },
+    processing: { value: null },
+    delivery_form: { value: null },
+    regional_availability: { value: null },
+    description: { value: null },
+    application_space: { value: null },
+    est_price: { value: null, unit: null },
+    avrg_carbon_footprint: { value: null, unit: null },
+    certifications_and_compliance: { value: null }
+  },
+
+  mechanical: {
+    tensile_modulus: { value: null, unit: null, test_condition: null, test_method: null },
+    stress_at_break: { value: null, unit: null, test_condition: null, test_method: null },
+    strain_at_break: { value: null, unit: null, test_condition: null, test_method: null },
+    flexural_modulus: { value: null, unit: null, test_condition: null, test_method: null },
+    flexural_strength: { value: null, unit: null, test_condition: null, test_method: null },
+    flexural_strain_at_flexural_strength: { value: null, unit: null, test_condition: null, test_method: null },
+    charpy_impact_strength_23c: { value: null, unit: null, test_condition: null, test_method: null },
+    charpy_impact_strength_minus_30c: { value: null, unit: null, test_condition: null, test_method: null },
+    charpy_notched_impact_strength_23c: { value: null, unit: null, test_condition: null, test_method: null },
+    charpy_notched_impact_strength_minus_30c: { value: null, unit: null, test_condition: null, test_method: null },
+    izod_impact_strength_23c: { value: null, unit: null, test_condition: null, test_method: null },
+    izod_impact_strength_minus_30c: { value: null, unit: null, test_condition: null, test_method: null }
+  },
+
+  physical: {
+    density: { value: null, unit: null, test_method: null },
+    humidity_absorption: { value: null, unit: null, test_method: null },
+    water_absorption: { value: null, unit: null, test_condition: null, test_method: null }
+  },
+
+  rheological: {
+    melt_volume_flow_rate_mvr: { value: null, unit: null, test_condition: null, test_method: null },
+    density_melt: { value: null, unit: null },
+    specific_heat_capacity_melt: { value: null, unit: null },
+    thermal_conductivity_melt: { value: null, unit: null },
+    molding_shrinkage_normal: { value: null, unit: null, test_condition: null, test_method: null },
+    molding_shrinkage_parallel: { value: null, unit: null, test_condition: null, test_method: null }
+  },
+
+  processing: {
+    drying_temperature_circulating_air_dryer: { value: null, unit: null },
+    drying_time_circulating_air_dryer_min: { value: null, unit: null },
+    drying_time_circulating_air_dryer_max: { value: null, unit: null },
+    residual_moisture_content_min: { value: null, unit: null, test_method: null },
+    residual_moisture_content_max: { value: null, unit: null, test_method: null },
+    melt_temperature_min: { value: null, unit: null },
+    melt_temperature_max: { value: null, unit: null },
+    mold_temperature_min: { value: null, unit: null },
+    mold_temperature_max: { value: null, unit: null },
+    ejection_temperature: { value: null, unit: null },
+    permitted_residence_time_prt_min: { value: null, unit: null },
+    permitted_residence_time_prt_max: { value: null, unit: null }
+  },
+
+  electrical: {
+    relative_permittivity_100hz: { value: null, test_condition: null, test_method: null },
+    relative_permittivity_1mhz: { value: null, test_condition: null, test_method: null },
+    dissipation_factor_100hz: { value: null, unit: null, test_condition: null, test_method: null },
+    dissipation_factor_1mhz: { value: null, unit: null, test_condition: null, test_method: null },
+    volume_resistivity: { value: null, unit: null, test_condition: null, test_method: null },
+    surface_resistivity: { value: null, unit: null, test_condition: null, test_method: null },
+    electric_strength: { value: null, unit: null, test_method: null, test_condition: null },
+    comparative_tracking_index_cti: { value: null, unit: null, test_method: null },
+    comparative_tracking_index_cti_plc: { value: null, unit: null, test_method: null }
+  },
+
+  thermal: {
+    melting_temperature_10c_per_min: { value: null, unit: null, test_condition: null, test_method: null },
+    temp_of_deflection_under_load_1_80_mpa: { value: null, unit: null, test_method: null },
+    temp_of_deflection_under_load_0_45_mpa: { value: null, unit: null, test_method: null },
+    coeff_of_linear_therm_expansion_cte_parallel: { value: null, unit: null, test_condition: null, test_method: null },
+    coeff_of_linear_therm_expansion_cte_normal: { value: null, unit: null, test_condition: null, test_method: null },
+    vicat_softening_temperature: { value: null, unit: null, test_condition: null, test_method: null },
+    inherent_flame_resistance: { value: null, unit: null },
+    flame_retardant_fr_rating: { value: null },
+    flame_rating_ul_94: { value: null, unit: null, test_condition: null, test_method: null },
+    burning_behavior_yellow_card_available: { value: null },
+    burning_rate_thickness_1_mm: { value: null, unit: null, test_method: null },
+    oxygen_index: { value: null, unit: null, test_condition: null, test_method: null },
+    glow_wire_flammability_index_gwfi: { value: null, unit: null, test_condition: null, test_method: null }
+  },
+
+  chemical: {
+    hydrolysis_resistant_hr: { value: null }
+  }
+};
